@@ -26,7 +26,7 @@ from pathlib import Path
 import openpyxl
 
 # Bumped on every commit going forward (also tagged in git as vN).
-VERSION = "16"
+VERSION = "17"
 
 # The three text columns rewritten by the regex pass (spec / CLAUDE.md).
 TARGET_COLUMNS = ["Description", "Account", "Account #"]
@@ -2755,6 +2755,13 @@ def build_replacer9(mapping: dict):
             # scoped to that account's own Account/Account # cells only.
             if any(c.isalpha() for c in form) and any(c.isdigit() for c in form):
                 acctnum_map[form.lower()] = a["fake_number"]
+        # Every numeric account also owns its masked text form, even when only
+        # the bare number was harvested (e.g. an account that now appears
+        # only as 'xxxx8197' in a tab with an unlabeled account column).
+        # Without this it falls through to the generic code scrambler and
+        # comes out as junk like 'xhft8093' instead of 'xxxx####'.
+        if a["key"].isdigit():
+            acctnum_map.setdefault("xxxx" + a["key"].zfill(4), a["fake_number"])
 
     # Two names glued with NO separator at all (e.g. 'ofirtali' = 'ofir' +
     # 'tali') can't be caught by any whole-word boundary rule - there is no
@@ -2891,6 +2898,13 @@ def build_filename_replacer9(mapping: dict):
         for form in a["real_forms"]:
             if any(not c.isdigit() for c in form):
                 acctnum_map[form.lower()] = a["fake_number"]
+        # Every numeric account also owns its masked text form, even when only
+        # the bare number was harvested (e.g. an account that now appears
+        # only as 'xxxx8197' in a tab with an unlabeled account column).
+        # Without this it falls through to the generic code scrambler and
+        # comes out as junk like 'xhft8093' instead of 'xxxx####'.
+        if a["key"].isdigit():
+            acctnum_map.setdefault("xxxx" + a["key"].zfill(4), a["fake_number"])
 
     parts = []
 
@@ -2963,14 +2977,24 @@ def find_header_row_excel(rows, max_scan: int = 30) -> int:
     whole sheet to that title row's width (often just 1 non-empty cell),
     silently dropping every data column beyond the first.
 
-    Picks the FIRST header-shaped row (see _looks_like_header_row) with the
-    widest extent: a real header has every column labeled, reaching the
-    sheet's true width - the max any row can reach - even if a middle
-    column happens to be blank. A data row can tie that width but never
-    beat it, and ties go to the earlier row, so an already-correct row-1
-    header (the common case) is never displaced."""
+    Picks the FIRST header-shaped row (see _looks_like_header_row) that has
+    at least two labeled cells AND is immediately followed by a row that
+    also has at least two cells (i.e. the start of real tabular data).
+    First-wins - not widest-wins - because a later row can be wider than
+    the header: e.g. a 'Total' row with stray helper cells far to the right
+    (16 columns vs the header's 4) used to be mistaken for the header, which
+    left the whole table with zero data rows. Falls back to the widest
+    header-shaped row if no row meets the stricter test."""
+    def n_cells(row):
+        return sum(1 for c in row if c is not None and str(c).strip() != "")
+
+    scan = rows[:max_scan]
+    for i, row in enumerate(scan):
+        if (_looks_like_header_row(row) and n_cells(row) >= 2
+                and i + 1 < len(rows) and n_cells(rows[i + 1]) >= 2):
+            return i
     best_i, best_w = 0, -1
-    for i, row in enumerate(rows[:max_scan]):
+    for i, row in enumerate(scan):
         if not _looks_like_header_row(row):
             continue
         w = used_width(row)
